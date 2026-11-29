@@ -10,6 +10,9 @@ permissions:
 
 jobs:
   track-clones:
+    # Needs the TRAFFIC_TOKEN secret. Runs only when the TRACK_CLONES repository
+    # variable is set to true, so it no longer fails every day without the secret.
+    if: ${{ vars.TRACK_CLONES == 'true' }}
     runs-on: ubuntu-latest
 
     steps:
