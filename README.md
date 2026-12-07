@@ -1,263 +1,251 @@
-# Open-jarvis (CultureReset copy of OpenJarvis)
+# Open-jarvis (CultureReset copy of OpenJarvis, plus a phone branch)
 
-**What it is:** a public, full-history copy of [open-jarvis/OpenJarvis](https://github.com/open-jarvis/OpenJarvis). It is not a GitHub fork. OpenJarvis is Stanford Hazy Research's local-first personal AI framework: a Python package with a `jarvis` CLI, a FastAPI server, Rust extensions, a React/Tauri desktop frontend, agents, skills, channels, memory, evals and learning.
-**What it does here:** nothing runs from this repo. `main` is upstream as of 2026-09-15 (last upstream commit `21b53bc`). The only additions are this README block, one CI guard and four dependency bumps.
-**Status:** reference copy. The NODE "Jarvis" front door runs from a separate patched copy (`openjarvis-node`, which adds an MCP `token_env` patch; `openjarvis-src-hdd` is a duplicate of it). This repo is behind upstream.
+**What it is:** a public, full-history copy (not a GitHub fork) of [open-jarvis/OpenJarvis](https://github.com/open-jarvis/OpenJarvis) at upstream commit `21b53bc` (2026-09-15), plus two kinds of CultureReset change: on `main`, one CI guard and dependency bumps; on the unmerged branch `feat/real-sim-channel`, the NODE phone, SMS and shell code described below.
+**What it does here:** nothing runs from `main`. The box's Jarvis runs from `openjarvis-node`. The branch is the only place in this family of repos that holds the "real SIM" SMS channel: it drives the box's Android phone over ADB using only screen actions.
+**Status:** `main` is a reference copy (behind upstream). `feat/real-sim-channel` is working code with mock-device tests (198 pass), an App Map that is deliberately marked unvalidated, and no physical-phone acceptance test. Its own `deploy/ghost/README.md` sibling in `nextgent-openjarvis` says this work is "good code in the wrong place" and should move into `nextgent-platform`.
 
 ## Where it fits
 
-In A NEXT GENT, **Jarvis** (an OpenJarvis fork) is the front door to the box. This public repo is an older, mostly untouched snapshot kept for reference. The one piece of NODE-specific work in it is on the unmerged branch **`feat/real-sim-channel`** (2026-09-22). That branch adds:
-- **the real-SIM SMS channel** that NODE's approval flow is built on: the box's own Android phone is driven over ADB by its screen only, with no SMS API and no Twilio;
-- **the "shell" and TV screens** of the owner UI.
+In A NEXT GENT the box owns a dedicated Android phone with its own SIM, and that phone sends the approval SMS (the owner replies YES, YES plus PIN, or a passkey). This repo's branch is an early implementation of the phone side: `AndroidSimChannel` sends and reads SMS by opening Google Messages, tapping and typing through `adb`, and reading the screen via `uiautomator dump`. There is no Twilio, no SMS database read and no send API in that code, and it is enforced by an allowlist. The branch has no approval tiers, PIN or passkey logic, no approval gateway client and no receipt chain; those are elsewhere. The jarvis-side policy decision is outside this repo.
 
-## How it works (upstream)
+## How it works
 
-- `src/openjarvis/cli/` — the `jarvis` Click CLI (chat, `init --preset`, `serve`, `doctor`, `skill`, `connect`, `digest`, …).
-- `src/openjarvis/server/` — FastAPI app (`app.py`) with routes for chat completions, agents, approvals, connectors, uploads, webhooks, digests and analytics, plus `auth_middleware.py`.
-- `src/openjarvis/engine/` — model backends (Ollama, vLLM, MLX, cloud/OpenAI-compatible, Apple FM shim).
-- `src/openjarvis/agents/` — built-in agents (`morning_digest`, `deep_research`, `orchestrator`, `native_react`, `operative`, `monitor_operative`, `native_openhands`, `simple`).
-- Other packages under `src/openjarvis/`: `channels/` (Telegram, Twilio, SendBlue, WhatsApp, Signal, …), `connectors/`, `memory/`, `skills/`, `tools/`, `scheduler/`, `daemon/`, `security/`, `speech/`, `learning/`, `evals/`, `bench/`, `mcp/`, `a2a/`, `telemetry/`, `traces/`, `workflow/`.
-- `rust/crates/` — Rust crates (core, agents, a2a, security, python bindings via maturin) used through `_rust_bridge.py`.
-- `frontend/` — React + Vite web UI and Tauri desktop app (`frontend/src-tauri`).
+### `main` (upstream OpenJarvis)
+
+`jarvis serve` (`src/openjarvis/cli/serve.py`): `load_config()` reads `~/.openjarvis/config.toml`; `get_engine()` picks the engine; `InstrumentedEngine` wraps it for telemetry; MCP and tool lists are resolved; `create_app()` (`server/app.py`) mounts the routers with CORS and API-key middleware; `check_bind_safety` refuses a non-loopback bind without `OPENJARVIS_API_KEY`; uvicorn serves it. Defaults: `127.0.0.1:8000`, agent `orchestrator` (`ServerConfig` in `core/config.py`).
+
+### Branch `feat/real-sim-channel` (not merged)
+
+Five commits on top of `21b53bc`, all 2026-09-22 (`1b22956`, `bef408b`, `50a7489`, `fe08a50`, `dee3e62`), 49 files, +8,577 / -25 lines. Verified by reading `src/openjarvis/phone/`, `channels/android_sim.py`, `cli/phone_cmd.py` and the route changes.
+
+1. **`phone/device.py`.** `ScreenOnlyShell` runs `adb -s <serial> shell <command>` only if the command fully matches one regex in `PERMITTED_COMMANDS`; otherwise it raises `ForbiddenDeviceCommand`. Allowed: `input tap/swipe/keyevent KEYCODE_*/text '...'`, `uiautomator dump`, `cat` and `rm -f` of one fixed dump path, `am start -W -a MAIN -c LAUNCHER -n pkg/activity`, `am force-stop`, `getprop` of three properties, `dumpsys package <pkg>`, `wm size`, `echo ok`, `pm list packages -3`, and `cmd package resolve-activity --brief -c LAUNCHER <pkg>`. So `service call isms`, `content://sms`, `sms:` intents, `pm grant`, `su` and `settings put` cannot be issued (tests exist for each). `PhoneDevice` holds a re-entrant lock and offers wake/home/back/tap/swipe/type/screen/look_for. Typing uses `encode_typing` (spaces to `%s`, quotes pressed as a key, 180-character chunks).
+2. **`phone/uitree.py`.** Parses `uiautomator dump` XML into `UiNode`s with bounds, and `Selector`s (resource id, text, content description, class) used to find and tap elements.
+3. **`phone/appmap.py` and `phone/data/google_messages.toml`.** An App Map is a TOML file that names elements (`conversation_list_anchor`, `start_new_conversation`, `conversation_row`, `recipient_field`, `compose_field`, `send_button`, `message_bubble`, ...) as ordered selector fallbacks, for package `com.google.android.apps.messaging`. `load_app_map` raises `UnvalidatedAppMap` unless `validated = true` or the caller says it is calibrating. The shipped map has `validated = false` and an empty `validated_on`.
+4. **`phone/messages.py`.** `MessagesProcedure.send(to, body)`: requires an E.164 number and a non-empty body; opens Messages, starts a new conversation, types the number, types the body and reads the compose field back (one clear-and-retype on mismatch, then it gives up and sends nothing), taps send, then looks at the thread. It returns `sent` only if the compose field is empty and the same text is visible in an outgoing bubble with no failure marker; otherwise `uncertain` (never success), or `not_sent`. Every outcome carries evidence lines. `InboxWatcher` notices changed rows in the conversation list, opens those threads, reads bubbles, and aligns against the previous read (`align_new`) so an old reply is not re-emitted; if alignment fails it emits nothing. (It reads the screen's outgoing bubble; it does not open the Sent folder.)
+5. **`phone/apps.py` and `data/app_labels.toml`.** Lists launchable apps on the phone (`pm list packages -3` plus `resolve-activity`) with display-name hints; names guessed from the package are flagged `name_is_derived`.
+6. **`channels/android_sim.py`.** `AndroidSimChannel` registered as channel `android_sim`. `connect()` refuses if no serial or no E.164 own number is configured, if the App Map is unvalidated (unless calibrating), if `adb` is missing, if the configured serial is not attached (a different phone is refused even if it is the only one), or if the SIM is not ready. After connecting it records a baseline of the inbox and starts polling. `send` returns True only on screen evidence. Polls every 20 s by default.
+7. **`cli/phone_cmd.py`.** `jarvis phone maps | screen | calibrate --map <id>`; calibrate checks three screens (conversation list, new conversation, open thread) for missing named elements.
+8. **Server.** `agent_manager_routes.py` adds `GET /v1/channels/android_sim/health` (live device state, or configuration-only answer with `bridge_wired: false`) and `GET /v1/channels/android_sim/apps` (installed apps, or an empty list with a reason); `api_routes.py` includes the new router.
+9. **Frontend.** New routes `/shell` (`ShellPage`), `/tv` (`TvPage`) and `/phone` (`PhonePage`, with `PhonePanel`); the shell and TV pages render outside the normal layout and hide update prompts, toasts and the command palette. `Shell/` components: `AgentDrawer`, `AppGrid`, `AskBar`, `GlanceCard`, `Greeting`, `LongBar`, `RailRow`, `ShellHeader`, plus `shell.ts`, `tv.ts` and CSS. `PhonePanel` shows the phone via ws-scrcpy (base URL `VITE_WS_SCRCPY_URL`) with input blocked unless the owner confirms a timed takeover. `fetchPhoneApps()` in `lib/api.ts`; `ownerName` in the store (empty by default). Env names read by the frontend additions: `VITE_ANDROID_SERIAL`, `VITE_WS_SCRCPY_URL`, `VITE_OPENJARVIS_NO_UPDATER`.
+10. **Tests.** `tests/phone/` (with `fake_phone.py`, a simulator that renders `uiautomator` XML and applies taps), `tests/channels/test_android_sim.py`, `tests/cli/test_phone_cmd.py`, and frontend `Shell.test.tsx`, `Tv.test.tsx`, `PhonePanel.test.tsx`. Every command the fake phone receives still passes through `is_screen_verb`.
+
+Env var names the branch adds: `NG_ANDROID_SERIAL` (adb serial, required), `NG_AGENT_NUMBER` (the phone's own number), `NG_MESSAGES_APP_MAP` (default `google_messages`), `NG_APPMAP_CALIBRATING` (`1`/`true`/`yes`), `NG_SMS_POLL_SECONDS` (default 20).
 
 ## What's inside
 
-| Path | Contents |
-|---|---|
-| `src/openjarvis/` | The Python package (948 files), sub-packages listed above. |
-| `tests/` | Pytest suite (711 files). |
-| `rust/` | Cargo workspace (`rust/crates/openjarvis-*`), `rust-toolchain.toml`. |
-| `frontend/` | Web/desktop UI (React, TypeScript, Tauri). |
-| `deploy/` | `docker/` (CPU, NVIDIA, ROCm and sandbox Dockerfiles; compose files), `systemd/openjarvis.service`, `launchd/` plist, `windows/` service scripts, `posthog/` prep script. |
-| `configs/`, `examples/`, `docs/`, `mkdocs.yml` | Preset configs, examples, MkDocs site. |
-| `scripts/`, `desktop/`, `assets/` | Install and helper scripts, desktop packaging, logos/demo media. |
-| `.github/workflows/` | CI, docs, frontend, desktop, PyPI publish, installer tests, Claude issue/review bots, `track-clones.yml`. |
-| `pyproject.toml`, `uv.lock`, `Makefile`, `render.yaml` | Package definition (Python 3.10–3.13), lockfile, `make setup/build/test/lint`, Render blueprint. |
+**How this README was verified.** The repo has about 2,100 tracked files, most of them unmodified upstream code. I did not read every upstream line. I listed every tracked file, read the module docstring of every Python file by script, collected every registry decorator, CLI registration, FastAPI route decorator and environment-variable read by script, read the manifests (`pyproject.toml`, `Cargo.toml`, `frontend/package.json`, `Makefile`, `render.yaml`, deploy files, workflows) and read in full every file that differs from upstream. Where a statement below is not from one of those, it says "not verified".
 
-Branch **`feat/real-sim-channel`** (5 commits on top of `21b53bc`, 49 files, about 8.6k lines; not merged):
-- `src/openjarvis/phone/`:
-  - `device.py`: `ScreenOnlyShell` allowlists screen verbs and refuses `service call isms`, `content://sms`, `pm grant`, `su`, and so on.
-  - `uitree.py`: parses `uiautomator dump`.
-  - `appmap.py` and `data/*.toml`: per-app selector maps, with a `validated` gate.
-  - `messages.py`: the send/verify procedure and `InboxWatcher`, which never claims "sent" without an outgoing bubble on screen and never replays an old reply.
-- `src/openjarvis/channels/android_sim.py`: `AndroidSimChannel`.
-- `src/openjarvis/cli/phone_cmd.py`: `jarvis phone maps | screen | calibrate`.
-- Frontend `Shell/`, `TvPage.tsx`, `PhonePage.tsx` and `PhonePanel.tsx`: the box's boot screen, TV layout and an on-screen phone with takeover-gated input.
-- Tests against a fake phone in `tests/phone/fake_phone.py`.
-- Env var names it adds: `NG_ANDROID_SERIAL`, `NG_AGENT_NUMBER`, `NG_MESSAGES_APP_MAP`, `NG_APPMAP_CALIBRATING`, `NG_SMS_POLL_SECONDS`.
-- Its `google_messages.toml` map is deliberately `validated = false`.
+### Top level
 
-## Run / deploy
+| Path | Tracked files | Contents |
+| --- | --- | --- |
+| `src` | 948 | Python package `openjarvis` (see next table). |
+| `tests` | 711 | Pytest suite, one folder per package, plus `tests/install/` installer tests. |
+| `rust` | 146 | Cargo workspace (17 crates), `Cargo.lock`, `rust-toolchain.toml`. |
+| `frontend` | 117 | React/Vite web UI and Tauri desktop shell. |
+| `docs` | 98 | MkDocs site sources. |
+| `examples` | 30 | Runnable example scripts and configs. |
+| `.github` | 22 | Workflows, Dependabot config, issue templates, clone-traffic stats. |
+| `scripts` | 16 | Install, quickstart, OAuth, mining and smoke-test scripts. |
+| `deploy` | 14 | Docker, systemd, launchd, Windows service and PostHog prep files. |
+| `configs` | 12 | Preset `config.toml` files and persona prompts. |
+| `assets` | 4 | Logos and demo reel. |
+| `desktop` | 2 | Tauri overlay HTML (and, upstream, an Ollama sidecar binary). |
+| `.gitignore` | 1 | Ignore rules. |
+| `.pre-commit-config.yaml` | 1 | Pre-commit hooks. |
+| `CHANGELOG.md` | 1 | Upstream changelog. |
+| `CODE_OF_CONDUCT.md` | 1 | Upstream. |
+| `CONTRIBUTING.md` | 1 | Upstream contributor guide. |
+| `LICENSE` | 1 | Apache-2.0. |
+| `Makefile` | 1 | `setup`, `build`, `test`, `lint`, `format` targets. |
+| `README.md` | 1 | This file. |
+| `REVIEW.md` | 1 | Upstream review notes. |
+| `mkdocs.yml` | 1 | Docs site config. |
+| `pyproject.toml` | 1 | Package definition. |
+| `render.yaml` | 1 | Render blueprint. |
+| `uv.lock` | 1 | Python lockfile. |
 
-As upstream (see below and `Makefile`): `uv sync --extra dev`, `make build` (maturin), `make test`, then `jarvis` / `jarvis serve`.
+### Python package `src/openjarvis/`
 
-- Docker: `deploy/docker/docker-compose.yml`. Render: `render.yaml` (port 10000, `--engine cloud`).
-- Env var names referenced in `render.yaml`: `PORT`, `OPENJARVIS_API_KEY`, `OPENAI_API_KEY`, `OPENJARVIS_HOME`.
-- The CI clone-tracker workflow needs the secret `TRAFFIC_TOKEN` and now runs only when the repo variable `TRACK_CLONES` is `true`.
+| Package under `src/openjarvis/` | Files | What it holds |
+| --- | --- | --- |
+| `a2a/` | 5 | Google Agent-to-Agent protocol: types (`protocol.py`), client, server (`/.well-known/agent.json`, `/a2a/tasks` descriptors), `A2AAgentTool`. |
+| `agents/` | 73 | Agent implementations and the managed-agent runtime (`executor.py`, `manager.py`, `scheduler.py`, `loop_guard.py`, `tool_resolver.py`), `hybrid/` local+cloud paradigms, `templates/*.toml`, `claude_code_runner/` (Node bridge). |
+| `analytics/` | 7 | Anonymous PostHog usage analytics: client, identity, redaction, event registry, event-bus bridge. |
+| `bench/` | 6 | Inference benchmarks: latency, throughput, energy. |
+| `channels/` | 38 | Messaging adapters on one `BaseChannel` contract; `whatsapp_baileys_bridge/` is a Node/TypeScript bridge. |
+| `cli/` | 56 | The Click-based `jarvis` command and its sub-commands (one `*_cmd.py` per group). |
+| `connectors/` | 41 | Data-source connectors (Gmail, Drive, Calendar, Notion, Slack, iMessage, Apple apps, Oura, Strava, ...) plus the ingestion pipeline: `store.py` (SQLite/FTS5 KnowledgeStore), `chunker.py`, `embeddings.py`, `hybrid_search.py`, `retriever.py`, `sync_engine.py`, `scheduler.py`, `oauth.py`. |
+| `core/` | 8 | Config loading and hardware detection (`config.py`), registries (`registry.py`), event bus (`events.py`), shared types, credentials, home-directory paths, utilities. |
+| `daemon/` | 4 | Gateway, service and session-expiry helpers for `jarvis start|stop|status`. |
+| `engine/` | 18 | Inference-engine backends behind `EngineRegistry`: Ollama, cloud (OpenAI/Anthropic/Google/OpenRouter style), LiteLLM, NIM, gemma.cpp, Apple FM, a multi-engine router, and a data-driven set of OpenAI-compatible engines. |
+| `evals/` | 319 | Evaluation framework: `datasets/`, `scorers/`, `backends/`, `execution/`, `trackers/`, `environments/`, and `configs/` (TOML run configs). Entry point `openjarvis-eval`. |
+| `intelligence/` | 2 | Built-in model catalog (`model_catalog.py`). |
+| `learning/` | 83 | Routing policies (`routing/`), trace-driven optimisation (`optimize/`), spec search (`spec_search/`), LoRA training (`training/`), orchestrator learning (`intelligence/orchestrator/`). |
+| `mcp/` | 6 | Model Context Protocol layer: JSON-RPC protocol types, client, server, transports and `loader.py` (load MCP servers from `[tools.mcp]` config). |
+| `memory/` | 4 | Persistent long-term memory: extractor, service, store. |
+| `mining/` | 16 | Pearl mining subsystem (CPU, vLLM and experimental Apple-MPS providers, Docker orchestration, telemetry). |
+| `operators/` | 8 | Persistent scheduled operators: manifest loader, manager, `data/*.toml`. |
+| `prompt/` | 2 | System-prompt builder. |
+| `recipes/` | 23 | Composable TOML recipes and operator manifests (`data/`). |
+| `sandbox/` | 4 | Container and WASM (Wasmtime) sandboxes for isolated agent execution. |
+| `scheduler/` | 4 | Cron/interval/once task scheduler with SQLite persistence and MCP tools. |
+| `security/` | 20 | Guardrails: secret/PII scanners, prompt-injection scanner, SSRF guard, file-sensitivity policy, taint tracking, RBAC capabilities, rate limiter, Merkle-chained audit log, Ed25519 manifest signing, subprocess sandbox, boundary guard. |
+| `server/` | 26 | FastAPI app (`app.py`), OpenAI-compatible routes (`routes.py`), extended API routes, auth and security middleware, webhooks, channel bridge, SSE/WebSocket bridges, connectors, digest, upload and research routers. |
+| `sessions/` | 3 | Cross-channel persistent sessions and compression. |
+| `skills/` | 38 | Skill system: TOML skills (`data/`), loader/parser/executor/manager, importers for Hermes, OpenClaw and GitHub sources, trust tiers. |
+| `speech/` | 11 | Speech-to-text (faster-whisper, OpenAI Whisper, Deepgram) and text-to-speech (Kokoro, OpenAI, Cartesia) backends. |
+| `system/` | 7 | `JarvisSystem` and the config-driven `SystemBuilder` that wires engine, agents, tools, MCP, channels and memory together. |
+| `telemetry/` | 19 | SQLite telemetry store, instrumented engine wrapper, GPU/CPU energy monitors (NVIDIA, AMD, Apple, RAPL), FLOPs/MFU and latency metrics. |
+| `templates/` | 18 | Pre-configured agent manifests (`data/*.toml`). |
+| `tools/` | 66 | Built-in tools behind `ToolRegistry` plus `storage/` memory backends (BM25, dense, FAISS, ColBERT, hybrid, SQLite/FTS5, knowledge graph) and TOML tool templates. |
+| `traces/` | 4 | Interaction-level trace collection, SQLite store and analysis. |
+| `workflow/` | 6 | DAG workflow graph, builder, loader and engine. |
+| `sdk.py`, `_rust_bridge.py`, `__init__.py` | 3 | High-level Python SDK; the single bridge to the Rust extension `openjarvis_rust`. |
 
-Tests were not run here; they need a full `uv sync` plus a Rust build.
+### Registered components
+
+Registered by decorator in `src/openjarvis` (collected by script from `*Registry.register("...")` calls):
+
+- **Agents (22):** `advisors`, `archon`, `baseline_cloud`, `baseline_local`, `claude_code`, `conductor`, `deep_research`, `mini_swe_agent`, `minions`, `monitor_operative`, `morning_digest`, `native_openhands`, `native_react`, `opencode`, `openhands`, `operative`, `orchestrator`, `proactive`, `rlm`, `simple`, `skillorchestra`, `toolorchestra`
+- **Channels (30):** `bluebubbles`, `discord`, `email`, `feishu`, `gmail`, `google_chat`, `irc`, `line`, `mastodon`, `matrix`, `mattermost`, `messenger`, `nostr`, `reddit`, `rocketchat`, `sendblue`, `signal`, `slack`, `teams`, `telegram`, `twilio`, `twitch`, `twitter`, `viber`, `webchat`, `webhook`, `whatsapp`, `whatsapp_baileys`, `xmpp`, `zulip`
+- **Inference engines (16):** `afm`, `apple_fm`, `cloud`, `exo`, `gemma_cpp`, `lemonade`, `litellm`, `llamacpp`, `lmstudio`, `mlx`, `nexa`, `nim`, `ollama`, `sglang`, `uzu`, `vllm` (the OpenAI-compatible ones, `vllm`, `sglang`, `llamacpp`, `mlx`, `lmstudio`, `exo`, `nexa`, `uzu`, `apple_fm`, `lemonade`, come from the table in `engine/openai_compat_engines.py`)
+- **Memory backends (8):** `bm25`, `colbert`, `dense`, `faiss`, `hybrid`, `knowledge`, `knowledge_graph`, `sqlite`
+- **Tools (64):** `agent_kill`, `agent_list`, `agent_send`, `agent_spawn`, `apply_patch`, `audio_transcribe`, `browser_axtree`, `browser_click`, `browser_extract`, `browser_navigate`, `browser_screenshot`, `browser_type`, `calculator`, `calendar_search`, `calendar_upcoming`, `cancel_scheduled_task`, `channel_list`, `channel_send`, `channel_status`, `check_permission`, `code_interpreter`, `code_interpreter_docker`, `db_query`, `digest_collect`, `docker_shell_exec`, `execute_pending_actions`, `file_read`, `file_write`, `get_pending_actions`, `get_weather`, `git_commit`, `git_diff`, `git_log`, `git_status`, `http_request`, `image_generate`, `kg_add_entity`, `kg_add_relation`, `kg_neighbors`, `kg_query`, `knowledge_search`, `knowledge_sql`, `list_scheduled_tasks`, `llm`, `memory_index`, `memory_manage`, `memory_retrieve`, `memory_search`, `memory_store`, `pause_scheduled_task`, `pdf_extract`, `queue_action`, `record_decision`, `repl`, `resume_scheduled_task`, `retrieval`, `scan_chunks`, `schedule_task`, `shell_exec`, `skill_manage`, `text_to_speech`, `think`, `user_profile_manage`, `web_search`
+
+### CLI commands
+
+Registered in `src/openjarvis/cli/__init__.py` (entry point `jarvis`): `jarvis add`, `jarvis agents`, `jarvis ask`, `jarvis auth`, `jarvis bench`, `jarvis channel`, `jarvis channels`, `jarvis chat`, `jarvis compose`, `jarvis config`, `jarvis connect`, `jarvis deep-research-setup`, `jarvis digest`, `jarvis doctor`, `jarvis eval`, `jarvis feedback`, `jarvis gateway`, `jarvis host`, `jarvis init`, `jarvis memory`, `jarvis mine`, `jarvis model`, `jarvis operators`, `jarvis optimize`, `jarvis pearl`, `jarvis quickstart`, `jarvis registry`, `jarvis research`, `jarvis restart`, `jarvis scan`, `jarvis scheduler`, `jarvis self-update`, `jarvis serve`, `jarvis skill`, `jarvis start`, `jarvis status`, `jarvis stop`, `jarvis telemetry`, `jarvis tool`, `jarvis tunnel`, `jarvis vault`, `jarvis workflow`. `jarvis` with no argument starts chat (`chat-simple` agent by default, per the upstream README).
+
+### HTTP surface
+
+Collected by script from the FastAPI decorators in `src/openjarvis/server/*.py` (router prefixes resolved). `/v1/*`, `/api/*` and `/metrics` need `Authorization: Bearer <OPENJARVIS_API_KEY>` when a key is set (`server/auth_middleware.py`); `/health` and the UI stay open; webhooks use per-channel signature checks.
+
+- `agent_manager_routes.py`: `GET /v1/managed-agents`; `POST /v1/managed-agents`; `GET /v1/managed-agents/{agent_id}`; `PATCH /v1/managed-agents/{agent_id}`; `DELETE /v1/managed-agents/{agent_id}`; `POST /v1/managed-agents/{agent_id}/pause`; `POST /v1/managed-agents/{agent_id}/resume`; `POST /v1/managed-agents/{agent_id}/run`; `POST /v1/managed-agents/{agent_id}/recover`; `GET /v1/managed-agents/{agent_id}/tasks`; `POST /v1/managed-agents/{agent_id}/tasks`; `GET /v1/managed-agents/{agent_id}/tasks/{task_id}`; `PATCH /v1/managed-agents/{agent_id}/tasks/{task_id}`; `DELETE /v1/managed-agents/{agent_id}/tasks/{task_id}`; `GET /v1/managed-agents/{agent_id}/channels`; `POST /v1/managed-agents/{agent_id}/channels`; `DELETE /v1/managed-agents/{agent_id}/channels/{binding_id}`; `GET /v1/managed-agents/{agent_id}/messages`; `POST /v1/managed-agents/{agent_id}/messages`; `GET /v1/managed-agents/{agent_id}/state`; `GET /v1/managed-agents/{agent_id}/learning`; `POST /v1/managed-agents/{agent_id}/learning/run`; `GET /v1/managed-agents/{agent_id}/traces`; `GET /v1/managed-agents/{agent_id}/traces/{trace_id}`; `GET /v1/templates`; `POST /v1/templates/{template_id}/instantiate`; `GET /v1/agents/errors`; `GET /v1/agents/health`; `GET /v1/recommended-model`; `GET /v1/tools`; `POST /v1/tools/{tool_name}/credentials`; `DELETE /v1/tools/{tool_name}/credentials/{key}`; `GET /v1/tools/{tool_name}/credentials/status`; `POST /v1/channels/sendblue/verify`; `POST /v1/channels/sendblue/register-webhook`; `POST /v1/channels/sendblue/test`; `GET /v1/channels/sendblue/health`
+- `analytics_routes.py`: `GET /v1/analytics/identity`
+- `api_routes.py`: `GET /v1/agents`; `POST /v1/agents`; `DELETE /v1/agents/{agent_id}`; `POST /v1/agents/{agent_id}/message`; `POST /v1/memory/store`; `POST /v1/memory/search`; `GET /v1/memory/stats`; `GET /v1/memory/config`; `POST /v1/memory/index`; `GET /v1/traces`; `GET /v1/traces/{trace_id}`; `GET /v1/telemetry/stats`; `GET /v1/telemetry/energy`; `GET /v1/skills`; `POST /v1/skills`; `DELETE /v1/skills/{skill_name}`; `GET /v1/sessions`; `GET /v1/sessions/{session_id}`; `GET /v1/budget`; `PUT /v1/budget/limits`; `GET /metrics`; `WEBSOCKET /v1/chat/stream`; `GET /v1/learning/stats`; `GET /v1/learning/policy`; `POST /v1/speech/transcribe`; `GET /v1/speech/health`; `POST /v1/feedback`; `GET /v1/feedback/stats`; `GET /v1/optimize/runs`; `GET /v1/optimize/runs/{run_id}`; `POST /v1/optimize/runs`
+- `app.py`: `GET /{full_path:path}`
+- `approval_routes.py`: `GET /v1/approvals/pending`; `POST /v1/approvals/{action_id}/approve`; `POST /v1/approvals/{action_id}/deny`
+- `comparison.py`: `GET /comparison`
+- `connectors_router.py`: `GET /v1/connectors`; `GET /v1/connectors/{connector_id}`; `POST /v1/connectors/{connector_id}/connect`; `POST /v1/connectors/{connector_id}/disconnect`; `GET /v1/connectors/{connector_id}/oauth/start`; `GET /v1/connectors/{connector_id}/oauth/callback`; `POST /v1/connectors/{connector_id}/sync`; `GET /v1/connectors/{connector_id}/sync`
+- `dashboard.py`: `GET /dashboard`
+- `digest_routes.py`: `GET /api/digest`; `GET /api/digest/audio`; `POST /api/digest/generate`; `GET /api/digest/history`; `GET /api/digest/schedule`; `POST /api/digest/schedule`
+- `research_router.py`: `POST /api/research`
+- `routes.py`: `POST /v1/chat/completions`; `GET /v1/models`; `POST /v1/models/pull`; `DELETE /v1/models/{model_name:path}`; `POST /v1/cloud/reload`; `GET /v1/savings`; `POST /v1/telemetry/reset`; `GET /v1/info`; `GET /health`; `GET /v1/channels`; `POST /v1/channels/send`; `GET /v1/channels/status`; `GET /v1/security/scan`
+- `upload_router.py`: `POST /v1/connectors/upload/ingest`; `POST /v1/connectors/upload/ingest/files`
+- `webhook_routes.py`: `POST /webhooks/twilio`; `POST /webhooks/bluebubbles`; `GET /webhooks/whatsapp`; `POST /webhooks/whatsapp`; `POST /webhooks/sendblue`
+- `ws_bridge.py`: `WEBSOCKET /v1/agents/events`
+
+### Rust workspace
+
+`rust/` is a Cargo workspace of 17 crates (`rust/Cargo.toml`), exposed to Python as the `openjarvis_rust` module by `openjarvis-python` (PyO3, built with maturin). `src/openjarvis/_rust_bridge.py` is the single import point, and many modules require it: the one test I tried outside `tests/mcp` (`tests/core/test_rust_bridge.py`) fails without the compiled module.
+
+| Crate | Source files | Doc line |
+| --- | --- | --- |
+| `openjarvis-core` | 8 | foundation types, registry, config, event bus |
+| `openjarvis-engine` | 10 | inference engine primitive |
+| `openjarvis-agents` | 10 | pluggable agent logic |
+| `openjarvis-tools` | 21 | BaseTool trait, ToolExecutor, built-in tools, storage backends |
+| `openjarvis-learning` | 23 | router policies, bandits, GRPO, trace-driven learning |
+| `openjarvis-telemetry` | 9 | InstrumentedEngine, TelemetryStore, energy monitoring |
+| `openjarvis-traces` | 4 | interaction-level recording and analysis |
+| `openjarvis-security` | 11 | scanners, RBAC, taint tracking, audit, SSRF |
+| `openjarvis-mcp` | 3 | MCP JSON-RPC server/client |
+| `openjarvis-python` | 18 | PyO3 bridge (about 50 Rust classes to Python) |
+| `openjarvis-sessions`, `-workflow`, `-skills`, `-recipes`, `-templates`, `-a2a`, `-scheduler` | 1 each | session, workflow DAG, skill manifests, recipes, templates, A2A types, scheduler |
+
+### Frontend and desktop app
+
+`frontend/` (package `openjarvis-chat`) is a React 19 + Vite + Tailwind single-page app that is also the Tauri desktop shell (`frontend/src-tauri/`: `src/lib.rs`, `src/main.rs`, `tauri.conf.json`, `capabilities/default.json`, icons, `scripts/download-ollama.sh`). Scripts in `frontend/package.json`: `dev` (vite), `build` (`tsc -b && vite build`), `build:tauri`, `preview`, `tauri`, `test` (vitest). `frontend/src/App.tsx` routes: `/` Chat, `/dashboard`, `/settings`, `/get-started`, `/data-sources`, `/agents`, `/logs` (pages in `src/pages/`). Components: `Chat/`, `Dashboard/`, `Desktop/`, `Sidebar/`, `setup/`, `ui/`, plus `ApprovalBell`, `CommandPalette`, `InferenceSourceSetup`, `Layout`, `OptInModal`, `SetupScreen`, `SystemPulse`. `src/lib/api.ts` is the HTTP client (SSE in `sse.ts`, agent events in `useAgentEvents.ts`). Env names read by the frontend: `VITE_API_URL`, `VITE_OPENJARVIS_API_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (savings leaderboard; empty disables it). The build writes into `src/openjarvis/server/static` so the Python server serves the SPA (`GET /{full_path}` fallback in `server/app.py`).
+
+### Deploy and scripts
+
+- `deploy/docker/`: `Dockerfile` (multi-stage; pinned base images; builds the frontend, then the server), `Dockerfile.gpu`, `Dockerfile.gpu.rocm`, `Dockerfile.sandbox`, `docker-compose.yml`, NVIDIA and ROCm compose overrides, `.env.example`.
+- `deploy/systemd/openjarvis.service`: runs `jarvis serve --host 0.0.0.0 --port 8000` as user `openjarvis`, with `EnvironmentFile=/etc/openjarvis/env` that must define `OPENJARVIS_API_KEY` (non-loopback binds need a key), plus sandboxing options.
+- `deploy/launchd/com.openjarvis.plist` (macOS), `deploy/windows/` (`install.ps1`, `jarvis-service.ps1`, README), `deploy/posthog/posthog-hetzner-prep.sh`.
+- `render.yaml`: Render blueprint, `serve --host 0.0.0.0 --port 10000 --engine cloud --model gpt-4o-mini`, health check `/health`, env `PORT`, `OPENJARVIS_API_KEY` (generated), `OPENAI_API_KEY`.
+- `scripts/install/` (`install.sh`, `install-rust.sh`, `jarvis-wrapper.sh`, `jarvis-uninstall.sh`, `pull-model.sh`, `bg-orchestrator.sh`, `build-extension.sh`), `scripts/quickstart.sh`, `scripts/oauth_all.py`, `scripts/index_docs.py`, `scripts/setup-energy-monitor.sh`, `scripts/smoke_framework_comparison.sh`, `scripts/bump-desktop-version.sh`, `scripts/pearl/`, `scripts/mining/`.
+
+### CI
+
+`.github/workflows/`: `ci.yml` (CI), `frontend.yml`, `docs.yml` (MkDocs deploy), `desktop.yml` (Tauri build and release), `pypi-publish.yml`, `autotag.yml`, `bash-tests.yml` and `installer-integration.yml` (installer tests), `claude-issues.yml` and `claude-review.yml` (Claude issue-fix and PR-review bots), `take-assign.yml`, `track-clones.yml` (daily clone-traffic statistics into `.github/clone-stats/`, needs secret `TRAFFIC_TOKEN`). Also `.github/dependabot.yml`, `CODEOWNERS`, issue templates.
+
+### Docs, examples, configs, tests
+
+- `docs/` (98 to 99 Markdown files and assets for MkDocs: `architecture/`, `getting-started/`, `user-guide/` (26), `tutorials/`, `deployment/`, `design/`, `development/`, `showcase/`), `mkdocs.yml`.
+- `examples/` (Python demos such as `browser_assistant`, `code_companion`, `daily_digest`, `deep_research`, `doc_qa`, `messaging_hub`, `multi_model_router`, `scheduled_ops`, `security_scanner`, `twitter_bot`).
+- `configs/openjarvis/` (`config.toml`, `examples/*.toml` presets: `chat-simple`, `code-assistant`, `deep-research`, `full-system-access`, `morning-digest-{linux,mac,minimal}`, `scheduled-monitor`, `spec-search-quickstart`; `prompts/personas/{jarvis,neutral}.md`).
+- `desktop/src-tauri/` (overlay HTML for the desktop app), `assets/` (logos, demo reel), `tests/` (pytest suite grouped by package, plus `tests/install/` bats-style installer tests), `CHANGELOG.md`, `REVIEW.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `LICENSE` (Apache-2.0), `.pre-commit-config.yaml`.
+
+### Environment variable names read by the Python code
+
+Collected by script from `os.environ.get`, `os.getenv` and `os.environ[...]` in `src/openjarvis` outside `evals/` (names only; most are optional provider or channel credentials):
+
+```
+ANTHROPIC_API_KEY ARCHON_SRC BLUEBUBBLES_PASSWORD BLUEBUBBLES_URL CARTESIA_API_KEY CARTESIA_LANGUAGE
+CUDA_VISIBLE_DEVICES DEEPGRAM_API_KEY DEEPSEEK_API_KEY DISCORD_BOT_TOKEN EMAIL_PASSWORD EMAIL_USERNAME
+FEISHU_APP_ID FEISHU_APP_SECRET GEMINI_API_KEY GEMMA_CPP_MODEL_PATH GEMMA_CPP_MODEL_TYPE GEMMA_CPP_NUM_THREADS
+GEMMA_CPP_TOKENIZER_PATH GMAIL_CREDENTIALS_PATH GMAIL_TOKEN_PATH GOOGLE_API_KEY GOOGLE_CHAT_WEBHOOK_URL
+IRC_NICK IRC_PASSWORD IRC_PORT IRC_SERVER JARVIS_BACKEND_API_KEY JARVIS_BACKEND_BASE_URL JARVIS_NUM_CTX
+JARVIS_SKIP_MODEL_PICK JARVIS_SKIP_RUNTIME_PANEL LINE_CHANNEL_ACCESS_TOKEN LINE_CHANNEL_SECRET LLAMACPP_PATH
+LLAMA_CPP_DIR LLM_API_KEY MASTODON_ACCESS_TOKEN MASTODON_API_BASE_URL MATRIX_ACCESS_TOKEN MATRIX_HOMESERVER
+MATTERMOST_TOKEN MATTERMOST_URL MESSENGER_ACCESS_TOKEN MINIMAX_API_KEY NIM_API_KEY NIM_HOST NOSTR_PRIVATE_KEY
+NOSTR_RELAYS OJ_CONDUCTOR_DISABLE_ANTHROPIC OJ_CONDUCTOR_DISABLE_GEMINI OJ_CONDUCTOR_DISABLE_OPENAI
+OJ_CONDUCTOR_DISABLE_OPENROUTER OJ_OPENROUTER_MAX_CONCURRENT OJ_OPENROUTER_RPM OLLAMA_HOST OPENAI_API_KEY
+OPENAI_CODEX_API_KEY OPENAI_CODEX_BASE_URL OPENCODE_SERVER_PASSWORD OPENJARVIS_API_KEY OPENJARVIS_CONFIG
+OPENJARVIS_GAIA_JUDGE_MODEL OPENJARVIS_HOME OPENJARVIS_HYBRID_ENERGY OPENJARVIS_HYBRID_EXPERIMENTS_DIR
+OPENJARVIS_HYBRID_REGISTRY_DIR OPENJARVIS_HYBRID_TASK_TIMEOUT_S OPENJARVIS_WEB_SEARCH_ENGINE
+OPENJARVIS_WORKSPACE OPENROUTER_API_KEY PEARL_HOME REDDIT_CLIENT_ID REDDIT_CLIENT_SECRET REDDIT_PASSWORD
+REDDIT_USERNAME REDDIT_USER_AGENT ROCKETCHAT_AUTH_TOKEN ROCKETCHAT_PASSWORD ROCKETCHAT_URL ROCKETCHAT_USER
+ROCKETCHAT_USER_ID SENDBLUE_API_KEY_ID SENDBLUE_API_SECRET_KEY SENDBLUE_FROM_NUMBER SIGNAL_API_URL
+SIGNAL_PHONE_NUMBER SLACK_APP_TOKEN SLACK_BOT_TOKEN SWEBENCH_TIMEOUT_S TAVILY_API_KEY TEAMS_APP_ID
+TEAMS_APP_PASSWORD TEAMS_SERVICE_URL TELEGRAM_BOT_TOKEN TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN
+TWILIO_PHONE_NUMBER TWITCH_ACCESS_TOKEN TWITCH_CHANNELS TWITCH_CLIENT_ID TWITCH_NICK TWITTER_ACCESS_SECRET
+TWITTER_ACCESS_TOKEN TWITTER_API_KEY TWITTER_API_SECRET TWITTER_BEARER_TOKEN TWITTER_BOT_USER_ID
+VIBER_AUTH_TOKEN VIBER_BOT_AVATAR VIBER_BOT_NAME WHATSAPP_ACCESS_TOKEN WHATSAPP_APP_SECRET
+WHATSAPP_PHONE_NUMBER_ID WHATSAPP_VERIFY_TOKEN XDG_DATA_HOME XMPP_JID XMPP_PASSWORD XMPP_PORT XMPP_SERVER
+YOUDOTCOM_API_KEY ZULIP_API_KEY ZULIP_EMAIL ZULIP_RC ZULIP_SITE
+```
+
+The evaluation code (`src/openjarvis/evals/`) reads more, for benchmark setups: GITLAB, HERMES_AGENT_PATH, HUGGINGFACE_HUB_TOKEN, JARVIS_ALLOW_COMMIT_DRIFT, JUDGE_MODEL, MAP, OPENJARVIS_TAUBENCH_TRIALS, PINCHBENCH_KEEP_WORKSPACES, REDDIT, SECRET_KEY, SHOPPING, SHOPPING_ADMIN, SNOW_INSTANCE_URL, SWEBENCH_BACKEND, TBV21_REPO_DIR, WEBHOOK_SECRET, WIKIPEDIA.
+
+## Run / test
+
+Upstream's own commands (from `Makefile` and `pyproject.toml`):
+
+```bash
+make setup    # uv sync --extra dev --extra framework-comparison --extra server
+make build    # uv run maturin develop --manifest-path rust/crates/openjarvis-python/Cargo.toml
+make test     # build, then uv run pytest tests/ -n auto -q --tb=short -m "not live and not cloud and not hub"
+make lint     # ruff check + ruff format --check on src/ and tests/
+jarvis serve  # OpenAI-compatible API server; defaults to 127.0.0.1:8000 (ServerConfig in core/config.py)
+```
+
+`pyproject.toml`: package `OpenJarvis` (hatchling + hatch-vcs), Python `>=3.10,<3.14`, console scripts `jarvis = openjarvis.cli:main` and `openjarvis-eval = openjarvis.evals.cli:main`. There are optional extras (56 in `pyproject.toml`) (for example `server`, `dev`, `inference-cloud`, `inference-litellm`, `memory-faiss`, `speech`, `browser`, `sandbox-docker`, many `channel-*`).
+
+For the branch: `export NG_ANDROID_SERIAL=<serial>`, then `jarvis phone maps`, `jarvis phone screen`, `jarvis phone calibrate --map google_messages`. Set `validated = true` and `validated_on` in the map only after a person has watched it work.
+
+What I ran:
+- `main`: `PYTHONPATH=src python -m pytest tests/mcp -q` gave 173 passed. The full suite needs the compiled Rust module and was not run; frontend tests were not run.
+- `feat/real-sim-channel`: `PYTHONPATH=src python -m pytest tests/phone tests/channels/test_android_sim.py tests/cli/test_phone_cmd.py` gave 198 passed (after installing a few Python dependencies). These are mock-device tests; the branch's own `phone/README.md` says they satisfy no physical-device acceptance gate. The frontend tests of the branch were not run.
 
 ## Last month
 
-- 2026-11-11: this README block added.
-- 2026-11-28: `track-clones.yml` gated behind `vars.TRACK_CLONES`, so it stops failing daily without `TRAFFIC_TOKEN` (#33).
-- 2026-11-29: dependency updates merged as PRs #34–#37:
-  - a combined minor/patch bump across CI actions, frontend npm, the Tauri and Rust Cargo locks, `rust-toolchain.toml` and `uv.lock`;
-  - `datasets` 4.5.0 → 5.0.1;
-  - `motion` 12 → 13;
-  - Rust `rand` 0.9 → 0.10.
+Commits on `main` since 2026-11-07:
+- 2026-11-11: README added (`54b2c23`).
+- 2026-11-28: `track-clones.yml` now runs only when the repository variable `TRACK_CLONES` is `true` (it needs the `TRAFFIC_TOKEN` secret) (#33).
+- 2026-11-29: Dependabot-style bumps: a combined update (#34: GitHub Actions `setup-uv`, frontend packages, Tauri crates, `litellm` pin 1.98.0 to 1.110.2, Rust lock and Rust toolchain from 1.88 to 1.89), `datasets` 4.5.0 to 5.0.1 in `uv.lock` (#35), `motion` 12 to 13 (#36), `rand` 0.9 to 0.10 (#37).
+- 2026-12-07: README rewritten (#45).
 
-Many open `dependabot/*` and `cursor/*` branches remain on the remote.
+Other branches (not reviewed in depth): `fix/track-clones-needs-token` (the CI guard), `claude/repo-code-analysis-y4n1k7` (README only), and about 12 `dependabot/*` and `cursor/*` update branches.
 
 ## Gaps and risks
 
-- About 2.5 months behind upstream, with no sync since 2026-09-15. Use upstream for anything current.
-- It is not a GitHub fork, so GitHub can't show "ahead/behind" against upstream.
-- The NODE-specific phone channel and shell live only on the unmerged `feat/real-sim-channel` branch. They are not in `openjarvis-node` (the copy NODE runs), so this branch is the only place that code exists among these OpenJarvis repos.
-- The dependency bumps were merged without upstream's review; the CI result for them isn't recorded here.
-- No committed secrets found. The `sk-…` strings in `rust/crates/openjarvis-security` and `tests/security` are fake test fixtures.
-
----
-
-The upstream README follows unchanged.
-
----
-
-<div align="center">
-  <img alt="OpenJarvis" src="assets/OpenJarvis_Horizontal_Logo.png" width="400">
-
-  <p><i>Personal AI, On Personal Devices.</i></p>
-
-  <p>
-    <a href="https://arxiv.org/abs/2605.17172"><img src="https://img.shields.io/badge/arXiv-2605.17172-b31b1b.svg" alt="arXiv"></a>
-    <a href="https://openjarvis.stanford.edu/"><img src="https://img.shields.io/badge/project-OpenJarvis-blue" alt="Project"></a>
-    <a href="https://open-jarvis.github.io/OpenJarvis/"><img src="https://img.shields.io/badge/docs-mkdocs-blue" alt="Docs"></a>
-    <img src="https://img.shields.io/badge/python-%3E%3D3.10-blue" alt="Python">
-    <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
-    <a href="https://discord.gg/CMVBmDQ5Fj"><img src="https://img.shields.io/badge/discord-join-7289da?logo=discord&logoColor=white" alt="Discord"></a>
-    <a href="https://x.com/OpenJarvisAI"><img src="https://img.shields.io/badge/X-@OpenJarvisAI-black?logo=x&logoColor=white" alt="X / Twitter"></a>
-  </p>
-</div>
-
----
-
-<div align="center">
-  <img alt="OpenJarvis demo reel" src="assets/openjarvis_demo_reel.webp" width="75%">
-</div>
-
----
-
-> **[Documentation](https://open-jarvis.github.io/OpenJarvis/)**
->
-> **[Project Site](https://openjarvis.stanford.edu/)**
->
-> **[Paper](https://arxiv.org/abs/2605.17172)**
->
-> **[Leaderboard](https://open-jarvis.github.io/OpenJarvis/leaderboard/)**
->
-> **[Roadmap](https://open-jarvis.github.io/OpenJarvis/development/roadmap/)**
-
-## Why OpenJarvis?
-
-Personal AI agents are exploding in popularity, but nearly all of them still route intelligence through cloud APIs. Your "personal" AI continues to depend on someone else's server. At the same time, our [Intelligence Per Watt](https://www.intelligence-per-watt.ai/) research showed that local language models already handle 88.7% of single-turn chat and reasoning queries, with intelligence efficiency improving 5.3× from 2023 to 2025. The models and hardware are increasingly ready. What has been missing is the software stack to make local-first personal AI practical.
-
-OpenJarvis is that stack. It is a framework for local-first personal AI, built around three core ideas: shared primitives for building on-device agents; evaluations that treat energy, FLOPs, latency, and dollar cost as first-class constraints alongside accuracy; and a learning loop that improves models using local trace data. The goal is simple: make it possible to build personal AI agents that run locally by default, calling the cloud only when truly necessary. OpenJarvis aims to be both a research platform and a production foundation for local AI, in the spirit of PyTorch.
-
-## Installation
-
-Pick your platform and run one command. Each installer handles [uv](https://docs.astral.sh/uv/), the Python venv, Ollama, and a starter model — about 3 minutes on broadband.
-
-| Platform | One-liner |
-|---|---|
-| **macOS · Linux · WSL2** | `curl -fsSL https://open-jarvis.github.io/OpenJarvis/install.sh \| bash` |
-| **Native Windows** | `irm https://open-jarvis.github.io/OpenJarvis/install.ps1 \| iex` |
-| **Desktop GUI** | Download `.exe` / `.dmg` / `.deb` / `.rpm` / `.AppImage` from the [latest release](https://github.com/open-jarvis/OpenJarvis/releases) |
-
-Then `jarvis` to start. The Rust extension and larger models continue downloading in the background; `jarvis doctor` shows status.
-
-Platform-specific notes (WSL2 setup, native-Windows scheduled-task service, desktop prerequisites, manual / contributor install): see the [installation docs](https://open-jarvis.github.io/OpenJarvis/getting-started/install/).
-
-## Quick Start
-
-```bash
-jarvis                          # start chatting (default: chat-simple)
-jarvis init --preset <name> --force  # replace config with a starter preset
-```
-
-> Prefix `jarvis ...` with `uv run`, or `source .venv/bin/activate` first.
-
-| Preset | What it does |
-|---|---|
-| `morning-digest-mac` / `morning-digest-linux` / `morning-digest-minimal` | Spoken daily briefing from email, calendar, health, news |
-| `deep-research` | Multi-hop research across indexed docs with citations |
-| `code-assistant` | Agent with code execution, file I/O, and shell access |
-| `scheduled-monitor` | Stateful agent on a schedule with memory |
-| `chat-simple` | Lightweight conversation, no tools |
-
-Example:
-
-```bash
-jarvis init --preset morning-digest-mac --force
-jarvis connect gdrive          # one OAuth covers Gmail / Calendar / Tasks
-jarvis digest --fresh          # generate and play your first briefing
-```
-
-Per-preset deep dives: [morning digest](https://open-jarvis.github.io/OpenJarvis/user-guide/morning-digest/) · [deep research](https://open-jarvis.github.io/OpenJarvis/user-guide/deep-research/) · [code assistant](https://open-jarvis.github.io/OpenJarvis/user-guide/code-assistant/) · [scheduled monitor](https://open-jarvis.github.io/OpenJarvis/user-guide/scheduled-monitor/) · [chat simple](https://open-jarvis.github.io/OpenJarvis/user-guide/chat-simple/) · or the full [quickstart guide](https://open-jarvis.github.io/OpenJarvis/getting-started/quickstart/).
-
-### Skills
-
-Skills teach agents how to better use tools and improve their reasoning. Every skill is a tool — agents discover them from a catalog and invoke them on demand.
-
-```bash
-# Install skills from public sources
-jarvis skill install hermes:arxiv
-jarvis skill sync hermes --category research
-
-# Use skills with any agent
-jarvis ask "Use the code-explainer skill to explain this Python code: for i in range(5): print(i*2)"
-
-# Optimize skills from your trace history
-jarvis optimize skills --policy dspy
-
-# Benchmark the impact
-jarvis bench skills --max-samples 5 --seeds 42
-```
-
-Import from [Hermes Agent](https://github.com/NousResearch/hermes-agent) (~150 skills), [OpenClaw](https://github.com/openclaw/skills) (~13,700 community skills), or any GitHub repo. Skills follow the [agentskills.io](https://agentskills.io/specification) open standard.
-
-See the [Skills User Guide](https://open-jarvis.github.io/OpenJarvis/user-guide/skills/) and [Skills Tutorial](https://open-jarvis.github.io/OpenJarvis/tutorials/skills-workflow/) for details.
-
-### Built-in Agents
-
-OpenJarvis ships with eight built-in agents across three execution modes (on-demand, scheduled, continuous):
-
-| Agent | Type | What it does |
-|-------|------|-------------|
-| `morning_digest` | Scheduled | Daily briefing from email, calendar, health, news — with TTS audio |
-| `deep_research` | On-demand | Multi-hop research with citations across web and local docs |
-| `monitor_operative` | Continuous | Long-horizon monitoring with memory, compression, and retrieval |
-| `orchestrator` | On-demand | Multi-turn reasoning with automatic tool selection |
-| `native_react` | On-demand | ReAct (Thought-Action-Observation) loop agent |
-| `operative` | Continuous | Persistent autonomous agent with state management |
-| `native_openhands` | On-demand | CodeAct — generates and executes Python code |
-| `simple` | On-demand | Single-turn chat, no tools |
-
-See the [User Guide](https://open-jarvis.github.io/OpenJarvis/user-guide/morning-digest/) and [Tutorials](https://open-jarvis.github.io/OpenJarvis/tutorials/) for detailed setup instructions.
-
-Full documentation — including Docker deployment, cloud engines, development setup, and tutorials — at **[open-jarvis.github.io/OpenJarvis](https://open-jarvis.github.io/OpenJarvis/)**.
-
-## Community
-
-- **GitHub:** [github.com/open-jarvis/OpenJarvis](https://github.com/open-jarvis/OpenJarvis)
-- **Discord:** [discord.gg/CMVBmDQ5Fj](https://discord.gg/CMVBmDQ5Fj)
-- **X / Twitter:** [@OpenJarvisAI](https://x.com/OpenJarvisAI)
-- **Docs:** [open-jarvis.github.io/OpenJarvis](https://open-jarvis.github.io/OpenJarvis/)
-
-## Contributing
-
-We welcome contributions! See the [Contributing Guide](CONTRIBUTING.md) for incentives, contribution types, and the PR process.
-
-Quick start for contributors:
-
-```bash
-git clone https://github.com/open-jarvis/OpenJarvis.git
-cd OpenJarvis
-uv sync --extra dev
-uv run pre-commit install
-uv run pytest tests/ -v
-```
-
-Browse the [Roadmap](https://open-jarvis.github.io/OpenJarvis/development/roadmap/) for areas where help is needed. Comment **"take"** on any issue to get auto-assigned.
-
-## About
-
-OpenJarvis is part of [Intelligence Per Watt](https://www.intelligence-per-watt.ai/), a research initiative studying the intelligence efficiency of AI systems. The project is developed at [Hazy Research](https://hazyresearch.stanford.edu/) and the [Scaling Intelligence Lab](https://scalingintelligence.stanford.edu/) at [Stanford SAIL](https://ai.stanford.edu/).
-
-## Sponsors
-
-<p>
-  <a href="https://www.laude.org/">Laude Institute</a> &bull;
-  <a href="https://datascience.stanford.edu/marlowe">Stanford Marlowe</a> &bull;
-  <a href="https://cloud.google.com/">Google Cloud Platform</a> &bull;
-  <a href="https://lambda.ai/">Lambda Labs</a> &bull;
-  <a href="https://ollama.com/">Ollama</a> &bull;
-  <a href="https://research.ibm.com/">IBM Research</a> &bull;
-  <a href="https://hai.stanford.edu/">Stanford HAI</a>
-</p>
-
-## Citation
-```bibtex
-@misc{saadfalcon2026openjarvispersonalaipersonal,
-      title={OpenJarvis: Personal AI, On Personal Devices}, 
-      author={Jon Saad-Falcon and Avanika Narayan and Robby Manihani and Tanvir Bhathal and Herumb Shandilya and Hakki Orhun Akengin and Gabriel Bo and Andrew Park and Matthew Hart and Caia Costello and Chuan Li and Christopher Ré and Azalia Mirhoseini},
-      year={2026},
-      eprint={2605.17172},
-      archivePrefix={arXiv},
-      primaryClass={cs.LG},
-      url={https://arxiv.org/abs/2605.17172}, 
-}
-```
-
-## License
-
-[Apache 2.0](LICENSE)
+- `main` is behind upstream; the phone work is only on a branch, so the box cannot get it from `main`.
+- The Google Messages App Map is `validated = false` and the channel refuses it unless calibrating; nobody has recorded a calibration. Selector correctness, timing and carrier behaviour are not tested on hardware.
+- The phone code belongs in `nextgent-platform` per the `deploy/ghost/README.md` of `nextgent-openjarvis`; two homes for the same idea.
+- Reading replies by screen alignment is best-effort: when it cannot align it emits nothing, so a reply can be missed.
+- The code does not implement YES, PIN or passkey approval; it only sends and reads text. No tiers exist in this repo.
+- Not verified: the frontend Shell and TV pages in a running browser, ws-scrcpy wiring, and any behaviour on a real phone.
+- `track-clones.yml` on branches other than `main` still has no guard.
+- No secrets found by path. `.github/clone-stats/` holds traffic statistics from upstream's bot.
