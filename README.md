@@ -1,10 +1,85 @@
-> **CultureReset public copy of [open-jarvis/OpenJarvis](https://github.com/open-jarvis/OpenJarvis), not a GitHub fork.** OpenJarvis, a personal AI assistant backend for your own devices.
->
-> - **Why it is here:** An older public copy, kept for reference. The patched copy NODE runs is private.
-> - **Does anything run from it:** No.
-> - **License and updates:** as upstream. For updates and issues, use [upstream](https://github.com/open-jarvis/OpenJarvis).
->
-> The upstream README follows unchanged.
+# Open-jarvis (CultureReset copy of OpenJarvis)
+
+**What it is:** a public, full-history copy of [open-jarvis/OpenJarvis](https://github.com/open-jarvis/OpenJarvis). It is not a GitHub fork. OpenJarvis is Stanford Hazy Research's local-first personal AI framework: a Python package with a `jarvis` CLI, a FastAPI server, Rust extensions, a React/Tauri desktop frontend, agents, skills, channels, memory, evals and learning.
+**What it does here:** nothing runs from this repo. `main` is upstream as of 2026-09-15 (last upstream commit `21b53bc`). The only additions are this README block, one CI guard and four dependency bumps.
+**Status:** reference copy. The NODE "Jarvis" front door runs from a separate patched copy (`openjarvis-node`, which adds an MCP `token_env` patch; `openjarvis-src-hdd` is a duplicate of it). This repo is behind upstream.
+
+## Where it fits
+
+In A NEXT GENT, **Jarvis** (an OpenJarvis fork) is the front door to the box. This public repo is an older, mostly untouched snapshot kept for reference. The one piece of NODE-specific work in it is on the unmerged branch **`feat/real-sim-channel`** (2026-09-22). That branch adds:
+- **the real-SIM SMS channel** that NODE's approval flow is built on: the box's own Android phone is driven over ADB by its screen only, with no SMS API and no Twilio;
+- **the "shell" and TV screens** of the owner UI.
+
+## How it works (upstream)
+
+- `src/openjarvis/cli/` — the `jarvis` Click CLI (chat, `init --preset`, `serve`, `doctor`, `skill`, `connect`, `digest`, …).
+- `src/openjarvis/server/` — FastAPI app (`app.py`) with routes for chat completions, agents, approvals, connectors, uploads, webhooks, digests and analytics, plus `auth_middleware.py`.
+- `src/openjarvis/engine/` — model backends (Ollama, vLLM, MLX, cloud/OpenAI-compatible, Apple FM shim).
+- `src/openjarvis/agents/` — built-in agents (`morning_digest`, `deep_research`, `orchestrator`, `native_react`, `operative`, `monitor_operative`, `native_openhands`, `simple`).
+- Other packages under `src/openjarvis/`: `channels/` (Telegram, Twilio, SendBlue, WhatsApp, Signal, …), `connectors/`, `memory/`, `skills/`, `tools/`, `scheduler/`, `daemon/`, `security/`, `speech/`, `learning/`, `evals/`, `bench/`, `mcp/`, `a2a/`, `telemetry/`, `traces/`, `workflow/`.
+- `rust/crates/` — Rust crates (core, agents, a2a, security, python bindings via maturin) used through `_rust_bridge.py`.
+- `frontend/` — React + Vite web UI and Tauri desktop app (`frontend/src-tauri`).
+
+## What's inside
+
+| Path | Contents |
+|---|---|
+| `src/openjarvis/` | The Python package (948 files), sub-packages listed above. |
+| `tests/` | Pytest suite (711 files). |
+| `rust/` | Cargo workspace (`rust/crates/openjarvis-*`), `rust-toolchain.toml`. |
+| `frontend/` | Web/desktop UI (React, TypeScript, Tauri). |
+| `deploy/` | `docker/` (CPU, NVIDIA, ROCm and sandbox Dockerfiles; compose files), `systemd/openjarvis.service`, `launchd/` plist, `windows/` service scripts, `posthog/` prep script. |
+| `configs/`, `examples/`, `docs/`, `mkdocs.yml` | Preset configs, examples, MkDocs site. |
+| `scripts/`, `desktop/`, `assets/` | Install and helper scripts, desktop packaging, logos/demo media. |
+| `.github/workflows/` | CI, docs, frontend, desktop, PyPI publish, installer tests, Claude issue/review bots, `track-clones.yml`. |
+| `pyproject.toml`, `uv.lock`, `Makefile`, `render.yaml` | Package definition (Python 3.10–3.13), lockfile, `make setup/build/test/lint`, Render blueprint. |
+
+Branch **`feat/real-sim-channel`** (5 commits on top of `21b53bc`, 49 files, about 8.6k lines; not merged):
+- `src/openjarvis/phone/`:
+  - `device.py`: `ScreenOnlyShell` allowlists screen verbs and refuses `service call isms`, `content://sms`, `pm grant`, `su`, and so on.
+  - `uitree.py`: parses `uiautomator dump`.
+  - `appmap.py` and `data/*.toml`: per-app selector maps, with a `validated` gate.
+  - `messages.py`: the send/verify procedure and `InboxWatcher`, which never claims "sent" without an outgoing bubble on screen and never replays an old reply.
+- `src/openjarvis/channels/android_sim.py`: `AndroidSimChannel`.
+- `src/openjarvis/cli/phone_cmd.py`: `jarvis phone maps | screen | calibrate`.
+- Frontend `Shell/`, `TvPage.tsx`, `PhonePage.tsx` and `PhonePanel.tsx`: the box's boot screen, TV layout and an on-screen phone with takeover-gated input.
+- Tests against a fake phone in `tests/phone/fake_phone.py`.
+- Env var names it adds: `NG_ANDROID_SERIAL`, `NG_AGENT_NUMBER`, `NG_MESSAGES_APP_MAP`, `NG_APPMAP_CALIBRATING`, `NG_SMS_POLL_SECONDS`.
+- Its `google_messages.toml` map is deliberately `validated = false`.
+
+## Run / deploy
+
+As upstream (see below and `Makefile`): `uv sync --extra dev`, `make build` (maturin), `make test`, then `jarvis` / `jarvis serve`.
+
+- Docker: `deploy/docker/docker-compose.yml`. Render: `render.yaml` (port 10000, `--engine cloud`).
+- Env var names referenced in `render.yaml`: `PORT`, `OPENJARVIS_API_KEY`, `OPENAI_API_KEY`, `OPENJARVIS_HOME`.
+- The CI clone-tracker workflow needs the secret `TRAFFIC_TOKEN` and now runs only when the repo variable `TRACK_CLONES` is `true`.
+
+Tests were not run here; they need a full `uv sync` plus a Rust build.
+
+## Last month
+
+- 2026-11-11: this README block added.
+- 2026-11-28: `track-clones.yml` gated behind `vars.TRACK_CLONES`, so it stops failing daily without `TRAFFIC_TOKEN` (#33).
+- 2026-11-29: dependency updates merged as PRs #34–#37:
+  - a combined minor/patch bump across CI actions, frontend npm, the Tauri and Rust Cargo locks, `rust-toolchain.toml` and `uv.lock`;
+  - `datasets` 4.5.0 → 5.0.1;
+  - `motion` 12 → 13;
+  - Rust `rand` 0.9 → 0.10.
+
+Many open `dependabot/*` and `cursor/*` branches remain on the remote.
+
+## Gaps and risks
+
+- About 2.5 months behind upstream, with no sync since 2026-09-15. Use upstream for anything current.
+- It is not a GitHub fork, so GitHub can't show "ahead/behind" against upstream.
+- The NODE-specific phone channel and shell live only on the unmerged `feat/real-sim-channel` branch. They are not in `openjarvis-node` (the copy NODE runs), so this branch is the only place that code exists among these OpenJarvis repos.
+- The dependency bumps were merged without upstream's review; the CI result for them isn't recorded here.
+- No committed secrets found. The `sk-…` strings in `rust/crates/openjarvis-security` and `tests/security` are fake test fixtures.
+
+---
+
+The upstream README follows unchanged.
 
 ---
 
