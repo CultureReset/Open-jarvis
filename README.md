@@ -1,5 +1,7 @@
 # Open-jarvis (CultureReset copy of OpenJarvis, plus a phone branch)
 
+In plain words: a public copy of OpenJarvis, an open-source personal AI assistant, kept as a reference. The only CultureReset-specific work is on an unmerged branch (`feat/real-sim-channel`) that lets the assistant send and read text messages by tapping the screen of the box's Android phone.
+
 **What it is:** a public, full-history copy (not a GitHub fork) of [open-jarvis/OpenJarvis](https://github.com/open-jarvis/OpenJarvis) at upstream commit `21b53bc` (2026-09-15), plus two kinds of CultureReset change: on `main`, one CI guard and dependency bumps; on the unmerged branch `feat/real-sim-channel`, the NODE phone, SMS and shell code described below.
 **What it does here:** nothing runs from `main`. The box's Jarvis runs from `openjarvis-node`. The branch is the only place in this family of repos that holds the "real SIM" SMS channel: it drives the box's Android phone over ADB using only screen actions.
 **Status:** `main` is a reference copy (behind upstream). `feat/real-sim-channel` is working code with mock-device tests (198 pass), an App Map that is deliberately marked unvalidated, and no physical-phone acceptance test. Its own `deploy/ghost/README.md` sibling in `nextgent-openjarvis` says this work is "good code in the wrong place" and should move into `nextgent-platform`.
@@ -229,13 +231,21 @@ What I ran:
 - `main`: `PYTHONPATH=src python -m pytest tests/mcp -q` gave 173 passed. The full suite needs the compiled Rust module and was not run; frontend tests were not run.
 - `feat/real-sim-channel`: `PYTHONPATH=src python -m pytest tests/phone tests/channels/test_android_sim.py tests/cli/test_phone_cmd.py` gave 198 passed (after installing a few Python dependencies). These are mock-device tests; the branch's own `phone/README.md` says they satisfy no physical-device acceptance gate. The frontend tests of the branch were not run.
 
+## Review on 2026-12-10
+
+Read from the code on `main` (head 6bf2bc9 (2026-12-07)) and the GitHub history of every branch.
+
+- **Last 24 hours (since 2026-12-09 12:40 UTC):** no commits on any branch and `main` did not move. One new branch appeared with a date inside the window: `backup/unpushed-20261210-fix-track-clones-needs-token (2026-11-29 commit 450058f)`. Its commit is older than the window and adds no new work; the GitHub API does not show who pushed it. No pull requests were opened or changed in the window.
+- **Checks:** Spot checks against the code: `pyproject.toml` defines the `jarvis` and `openjarvis-eval` commands, the Makefile and workflows exist as listed, and 2,133 files are tracked. Correction to the Last month list below: the most recent README commit on `main` is #46 (2026-12-07, verified against the code), after #45. Dependabot opened and closed several update PRs on 2026-12-08 (outside the 24-hour window); PRs #38, #41, #43, #47, #48, #49 and #50 are still open.
+- **Not run:** nothing was installed or started for this review; commands in this README come from files in the repo and are unverified unless stated.
+
 ## Last month
 
 Commits on `main` since 2026-11-07:
 - 2026-11-11: README added (`54b2c23`).
 - 2026-11-28: `track-clones.yml` now runs only when the repository variable `TRACK_CLONES` is `true` (it needs the `TRAFFIC_TOKEN` secret) (#33).
 - 2026-11-29: Dependabot-style bumps: a combined update (#34: GitHub Actions `setup-uv`, frontend packages, Tauri crates, `litellm` pin 1.98.0 to 1.110.2, Rust lock and Rust toolchain from 1.88 to 1.89), `datasets` 4.5.0 to 5.0.1 in `uv.lock` (#35), `motion` 12 to 13 (#36), `rand` 0.9 to 0.10 (#37).
-- 2026-12-07: README rewritten (#45).
+- 2026-12-07: README rewritten (#45) and then verified against the code (#46).
 
 Other branches (not reviewed in depth): `fix/track-clones-needs-token` (the CI guard), `claude/repo-code-analysis-y4n1k7` (README only), and about 12 `dependabot/*` and `cursor/*` update branches.
 
